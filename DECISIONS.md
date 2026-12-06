@@ -2,37 +2,74 @@
 
 Running log, updated each milestone.
 
-## Things the AI got wrong (caught in review)
+## Things the AI got wrong
 
-1. **Fenced writes didn't check the lease.** The AI's plan filtered worker writes on
+Each item says how it was found: **[review]** Kartik caught it reading the plan or code,
+**[build]** it broke when run, **[test]** a test failed, **[check]** a manual check Kartik asked for.
+
+1. **[review] Fenced writes didn't check the lease.** The AI's plan filtered worker writes on
    `{_id, fence, status: "running"}` only. A worker whose lease had expired, but whose job nobody had
    reclaimed yet, could still save a result. That breaks "a worker that lost its lease can never change
    the job". Fix: every fenced write also requires `lease_until > $$NOW` (DB time) in the same filter.
-2. **Reaper outcome not pinned to one update.** The plan left room for reading an expired job and then
-   deciding pending/dead/canceled in a second step. A cancel landing in between could be lost.
+2. **[review] Reaper outcome not pinned to one update.** The plan left room for reading an expired job
+   and then deciding pending/dead/canceled in a second step. A cancel landing in between could be lost.
    Fix: one `findOneAndUpdate` per expired job, with no read before it. The pipeline chooses the outcome
    from `cancel_requested` and `attempts` in the same write.
-3. **No retry on a dropped fenced write.** If Mongo blipped while a worker was saving the result, the
-   plan would have crashed the worker or dropped the result. Fix: retry with capped backoff. If a retry
-   matches nothing, check `outcome_fence` to tell "my earlier write landed" from "lease lost". Stop once
-   the lease must be gone.
-4. **Docker build race (M1).** The first compose file gave every service the same `image:` tag with
-   its own `build:`, and parallel builds failed with `image already exists`. Fix: drop the shared tag.
-   BuildKit's layer cache still builds once.
-5. **Mongo outage returned 500.** Found while running Kartik's "restart Mongo" check: an API call
-   during the outage raised `ServerSelectionTimeoutError` into the catch-all handler and returned 500.
-   Fix: map `ConnectionFailure` to 503 `unavailable`, with a test that points the app at a dead Mongo.
-   Also noted: the M1 worker stub doesn't touch Mongo after startup, so "workers survived" only proved
-   startup retry. The in-loop retry is tested with the real loop in M3.
-6. **Server time came back without a timezone (M3).** `db_now()` read `hello.localTime` through
+3. **[review] No retry on a dropped fenced write.** If Mongo blipped while a worker was saving the
+   result, the plan would have crashed the worker or dropped the result. Fix: retry with capped backoff.
+   If a retry matches nothing, check `outcome_fence` to tell "my earlier write landed" from "lease lost".
+   Stop once the lease must be gone.
+4. **[build] Docker build race (M1).** Not caught in review: the first `docker compose up --build`
+   failed. The AI's compose file gave every service the same `image:` tag with its own `build:`, and
+   parallel builds failed with `image already exists`. Fix: drop the shared tag. BuildKit's layer cache
+   still builds once.
+5. **[check] Mongo outage returned 500.** Found while running Kartik's "restart Mongo" check: an API
+   call during the outage raised `ServerSelectionTimeoutError` into the catch-all handler and returned
+   500. Fix: map `ConnectionFailure` to 503 `unavailable`, with a test that points the app at a dead
+   Mongo. Also noted: the M1 worker stub doesn't touch Mongo after startup, so "workers survived" only
+   proved startup retry. The in-loop retry is tested with the real loop in M3.
+6. **[test] Server time came back without a timezone (M3).** `db_now()` read `hello.localTime` through
    `db.command()`, which ignores the client's `tz_aware=True`. So `POST /jobs` returned `run_at` and
    `created_at` with no timezone, and the M2 test passed only because it compared naive with naive.
    Found when the clock-skew test compared it with an aware lease time. Fix: pass the database's codec
    options, and a test now checks every returned timestamp carries a timezone.
-7. **AI-written tests had bugs (M3).** One `wait_until` lambda was garbled and never ran. The retry
-   delay test inserted 30 jobs in one tenant, then expected the claim to pick the one it had just
-   reset, but the claim correctly picks the oldest ready job. Both fixed. The test was wrong, not the
-   claim.
+7. **[test] AI-written tests had bugs (M3).** One `wait_until` lambda was garbled and never ran (spotted
+   on re-read before running). The retry delay test inserted 30 jobs in one tenant, then expected the
+   claim to pick the one it had just reset, but the claim correctly picks the oldest ready job. Both
+   fixed. The test was wrong, not the claim.
+8. **[test] Fair shares drifted under concurrency (M4).** V was moved to each claim's post-charge start
+   tag. With 3+ concurrent claimers picking the same tenant from one snapshot, V ran ahead of the other
+   backlogged tenants and erased their position: 1/1/3 came out 35/34/30. Fix: move V only to the tag
+   the tenant was picked at. Kartik flagged the same thing in review. The 1/1/3 test now runs 5 rounds
+   each with 1, 3 and 10 claimers.
+9. **[test] `"$$NOW"` stored as a string (M5).** The cascade used a classic `{$set: {finished_at:
+   "$$NOW"}}`. `$$NOW` is only evaluated in pipeline updates, so the literal string was stored, and the
+   API then failed to serialize it. Fix: pipeline form, and a grep confirmed no other classic `$set`
+   uses `$$NOW`.
+10. **[review] Fairness probed idle tenants (M4).** Every claim tried a `findOneAndUpdate` on each idle
+    tenant, and they sort first. Fix: one `distinct` on a new `{status, tenant_id, run_at}` index
+    (DISTINCT_SCAN, 4 keys for 3 tenants on 300k jobs) gives the tenants with ready jobs, and only
+    those are tried.
+11. **[review] A failed charge stranded the claimed job (M4).** If `charge()` hit a Mongo error after
+    the claim succeeded, `claim_next` raised, and the job stayed `running` with nobody running it until
+    the lease burned an attempt. Fix: retry the charge briefly, then run the job uncharged.
+12. **[review] Worker loop died on non-connection errors (M3).** Only `ConnectionFailure` was caught
+    around the loop, so an `OperationFailure` or a bug in `execute` killed the process. Fix: catch
+    everything around `execute`, log it, release the lease (fenced) and keep looping. The heartbeat
+    loop also treats any `PyMongoError` as transient.
+13. **[review] No index for `GET /jobs?type=` (M2).** Added `{tenant_id, type, _id}` and
+    `{tenant_id, status, type, _id}`. A test checks the planner uses it.
+14. **[review] Cascade only on worker failure (M5).** Kartik asked for the cascade to also run when the
+    reaper or the cancel API ends a parent. That was already part of the M5 change in progress: every
+    terminal write runs in a transaction with its effect on the children. Tests cover the reaper and
+    API cancel paths.
+
+## Known gaps
+
+- **Free job on a crash between claim and charge.** The claim and the fairness charge are two
+  separate atomic writes, so the claim stays a single `findOneAndUpdate`. If a worker dies between
+  them, or the charge keeps failing, that tenant got one job without paying for it. The effect is
+  bounded (one job per crash) and noted in DSA.md.
 
 ## Key decisions
 
@@ -51,6 +88,8 @@ Running log, updated each milestone.
 | Job id is an ObjectId; malformed id gives 404 | Same answer as a missing or foreign id, so ids leak nothing. |
 | Body over 4 MiB gives 413 (checks Content-Length) | Cheap flood guard. The per-payload 64 KB check is in the model. |
 | Replay of a non-dead job gives 409 | The brief says so. It also makes a repeated replay safe: the second call changes nothing. |
+| A worker crash inside `execute` still counts the attempt | Refunding it would let a job that crashes every worker loop forever. Counting it means it ends in the DLQ. |
+| Workflow `depends_on` entries are local keys first, then existing job ids | One field. Anything that is neither is rejected with 422. |
 
 ## How work was checked
 

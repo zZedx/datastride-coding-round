@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from bson import ObjectId
-from pymongo.errors import ConnectionFailure
+from pymongo.errors import ConnectionFailure, PyMongoError
 
 from scheduler.config import Settings
 from scheduler.core import finish, leases
@@ -48,8 +48,8 @@ class Worker:
                 lease_start = time.monotonic()
                 job = await leases.claim_next(self.db, self.worker_id, self.settings)
                 backoff = 0.2
-            except ConnectionFailure as exc:
-                log.warning("database unavailable (%s); retrying in %.1fs", type(exc).__name__, backoff)
+            except Exception as exc:  # noqa: BLE001 - Mongo down, or any other error: back off and retry
+                log.warning("claim loop error (%s: %s); retrying in %.1fs", type(exc).__name__, exc, backoff)
                 await self._pause(stop, backoff)
                 backoff = min(5.0, backoff * 2)
                 continue
@@ -57,7 +57,24 @@ class Worker:
                 await self._pause(stop, random.uniform(self.settings.idle_poll_min_seconds,
                                                       self.settings.idle_poll_max_seconds))
                 continue
-            await self.execute(job, stop, LeaseClock(lease_start + self.settings.lease_seconds))
+            lease = LeaseClock(lease_start + self.settings.lease_seconds)
+            try:
+                await self.execute(job, stop, lease)
+            except Exception:  # noqa: BLE001 - a bug or unexpected DB error must not kill the worker
+                log.exception("unexpected error while running job=%s fence=%s; giving the lease back",
+                              job["_id"], job["fence"])
+                await self._release_quietly(job, lease)
+
+    async def _release_quietly(self, job: dict[str, Any], lease: LeaseClock) -> None:
+        """Best effort: put the job back to pending now instead of waiting for the lease to expire.
+        Fenced, so it does nothing if the job already finished or moved on. The attempt stays counted,
+        so a job that keeps crashing workers still ends in the DLQ."""
+        try:
+            await leases.fenced_write_with_retry(
+                self.db, job["_id"], job["fence"], lambda: finish.release(self.db, job["_id"], job["fence"]),
+                lease.deadline)
+        except Exception:  # noqa: BLE001
+            log.exception("could not release job=%s; its lease will expire", job["_id"])
 
     @staticmethod
     async def _pause(stop: asyncio.Event, seconds: float) -> None:
@@ -110,6 +127,8 @@ class Worker:
                     return "released"
         finally:
             beat.cancel()
+            if not task.done():
+                task.cancel()
 
         try:
             result = task.result()
@@ -160,7 +179,7 @@ class Worker:
                 status = await finish.heartbeat(self.db, job_id, fence, self.settings)
             except LeaseLost:
                 return "lease_lost"
-            except ConnectionFailure as exc:
+            except PyMongoError as exc:  # Mongo blip or a transient transaction error: retry next beat
                 if time.monotonic() >= lease.deadline:
                     return "lease_lost"
                 log.warning("heartbeat failed (%s); lease still ours for ~%.1fs",

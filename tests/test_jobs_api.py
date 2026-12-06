@@ -193,3 +193,10 @@ async def test_oversized_request_body_is_413(api: AsyncClient) -> None:
     r = await api.post("/jobs", content=big, headers={**auth(ALPHA_KEY), "Content-Type": "application/json"})
     assert r.status_code == 413
     assert r.json()["error"]["code"] == "payload_too_large"
+
+
+async def test_listing_by_type_uses_the_tenant_type_index(api: AsyncClient, db: Db) -> None:
+    """Kartik's review: GET /jobs?type=... must not scan the tenant's whole job list."""
+    await create_job(api, ALPHA_KEY)
+    plan = await db["jobs"].find({"tenant_id": "tenant-alpha", "type": "echo"}).sort("_id", -1).limit(51).explain()
+    assert "list_by_type" in str(plan["queryPlanner"]["winningPlan"])

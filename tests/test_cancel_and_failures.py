@@ -146,3 +146,36 @@ async def test_timeout_seconds_fails_a_hanging_handler(db: Db, settings: Setting
         doc = await wait_until(lambda: db["jobs"].find_one({"_id": job_id, "status": "pending", "attempts": 1}),
                                timeout=6)
     assert "timed out after 1s" in doc["errors"][-1]["message"]
+
+
+async def test_worker_loop_survives_an_unexpected_error_in_execute_and_releases_the_job(
+    db: Db, settings: Settings
+) -> None:
+    """Kartik's review: a non-connection error (bug, OperationFailure) inside execute must not kill the
+    worker; the job goes back to pending at once instead of waiting for its lease to expire."""
+    s = fast(settings, lease_seconds=30).model_copy(update={"worker_id": "w-bug"})
+    first, second = await insert_jobs(db, "tenant-alpha", 2)
+    calls = 0
+
+    class BuggyOnce(Worker):
+        async def execute(self, job: dict[str, Any], stop: asyncio.Event, lease: Any) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("bug in execute")
+            return await super().execute(job, stop, lease)
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(BuggyOnce(db, s).run(stop))
+    try:
+        await wait_until(lambda: _count(db, "succeeded", 2), timeout=10)
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, timeout=10)
+    assert calls >= 3  # the loop kept going after the error
+    attempts = sorted([(await get_doc(db, i))["attempts"] for i in (first, second)])
+    assert attempts == [1, 2]  # the crashed run counted one attempt; it was released, not left to expire
+
+
+async def _count(db: Db, status: str, n: int) -> bool:
+    return await db["jobs"].count_documents({"status": status}) == n

@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from datetime import timedelta
+from typing import Any
 
 import pytest
 
 from scheduler.config import Settings
 from scheduler.core.leases import claim_next
-from scheduler.db import Db
+from scheduler.db import Db, db_now
 from tests.conftest import fast, insert_jobs
 
 IDEAL = {"tenant-alpha": 0.2, "tenant-beta": 0.2, "tenant-gamma": 0.6}
@@ -84,3 +86,44 @@ async def test_idle_tenant_gets_no_burst_advantage_when_it_returns(db: Db, setti
     # Ideal 1/(1+1+3) = 20%. Without the clamp, beta would win every claim until it caught up (~100%).
     assert 0.15 <= beta_share <= 0.25, beta_share
     assert "tenant-beta" in order[:5], "returning tenant should still start promptly"
+
+
+async def test_idle_tenants_are_not_probed_on_each_claim(
+    db: Db, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kartik's review: only tenants with ready jobs are tried, so idle ones cost no claim call."""
+    from scheduler.core import fairness
+
+    s = fast(settings, lease_seconds=300)
+    await insert_jobs(db, "tenant-gamma", 20)
+    await insert_jobs(db, "tenant-alpha", 5, run_at=(await db_now(db)) + timedelta(hours=1))  # not ready
+    probed: list[str] = []
+    real = fairness.claim_for_tenant
+
+    async def counting(db_: Db, tenant_id: str, *args: Any) -> Any:
+        probed.append(tenant_id)
+        return await real(db_, tenant_id, *args)
+
+    monkeypatch.setattr(fairness, "claim_for_tenant", counting)
+    for _ in range(20):
+        assert await claim_next(db, "w", s) is not None
+    assert probed == ["tenant-gamma"] * 20
+
+
+async def test_claimed_job_is_returned_even_if_the_fairness_charge_fails(
+    db: Db, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kartik's review: a Mongo error in charge() after a successful claim must not strand the job."""
+    from pymongo.errors import AutoReconnect
+
+    from scheduler.core import fairness
+
+    s = fast(settings, lease_seconds=300)
+    [job_id] = await insert_jobs(db, "tenant-alpha", 1)
+
+    async def broken_charge(*args: Any) -> int:
+        raise AutoReconnect("connection lost during charge")
+
+    monkeypatch.setattr(fairness, "charge", broken_charge)
+    job = await claim_next(db, "w", s)
+    assert job is not None and job["_id"] == job_id and job["status"] == "running"

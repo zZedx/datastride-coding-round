@@ -84,9 +84,11 @@ async def main() -> None:
         "new": True,
     }
     children = {"find": "jobs", "filter": {"parents": parent, "tenant_id": "tenant-gamma"}, "projection": {"_id": 1}}
+    ready_tenants = {"distinct": "jobs", "key": "tenant_id", "query": {"status": "pending", "run_at": {"$lte": now}}}
 
     print(f"collection: {await db['jobs'].estimated_document_count()} jobs\n")
-    for name, cmd in (("claim", claim), ("reaper", reaper), ("children", children)):
+    for name, cmd in (("ready tenants", ready_tenants), ("claim", claim), ("reaper", reaper),
+                      ("children", children)):
         plan = await db.command({"explain": cmd, "verbosity": "executionStats"})
         print(f"== {name}: {json.dumps(cmd, default=str)}")
         print(json.dumps(summarize(plan), indent=2))

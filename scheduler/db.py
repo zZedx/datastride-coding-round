@@ -88,6 +88,19 @@ async def ensure_indexes(db: Db) -> None:
         name="list_by_status",
     )
 
+    # Listing filtered by type (with or without status).
+    await jobs.create_index(
+        [("tenant_id", ASCENDING), ("type", ASCENDING), ("_id", DESCENDING)], name="list_by_type"
+    )
+    await jobs.create_index(
+        [("tenant_id", ASCENDING), ("status", ASCENDING), ("type", ASCENDING), ("_id", DESCENDING)],
+        name="list_by_status_type",
+    )
+    # Which tenants have a ready job right now: DISTINCT_SCAN skips from tenant to tenant.
+    await jobs.create_index(
+        [("status", ASCENDING), ("tenant_id", ASCENDING), ("run_at", ASCENDING)], name="ready_tenants"
+    )
+
     await db["tenants"].create_index([("api_key_hash", ASCENDING)], name="api_key", unique=True)
     await db["schedules"].create_index(
         [("enabled", ASCENDING), ("next_run_at", ASCENDING)], name="due_schedules"
