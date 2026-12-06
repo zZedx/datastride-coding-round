@@ -209,3 +209,19 @@ class ScheduleOut(BaseModel):
     next_run_at: datetime
     last_tick_at: datetime | None = None
     created_at: datetime
+
+
+class MetricsOut(BaseModel):
+    tenant_id: str
+    as_of: datetime
+    queue_depth: int
+    delayed: int
+    blocked: int
+    running: int
+    succeeded: int
+    dead: int
+    canceled: int
+    claims_last_minute: int
+    retry_count: int
+    lease_expiries: int
+    avg_wait_seconds: float | None

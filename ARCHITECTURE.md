@@ -206,9 +206,9 @@ descendant once, recording `canceled_by`; `hold` waits for a replay; `continue` 
 
 ## What I left out and what I would build next
 
-- **Section 11 extras:** none were built (no `/metrics`, audit log, SSE, JSON logs, job cost,
-  per-tenant concurrency caps or 429 rate limits). The next ones would be per-tenant rate limits,
-  since flooding is only handled by fairness today, and `/metrics`.
+- **Section 11 extras:** only `GET /metrics` (per-tenant JSON, one read-only aggregation) was
+  built. No audit log, SSE, JSON logs, job cost, per-tenant concurrency caps or 429 rate limits.
+  Next would be per-tenant rate limits, since flooding is only handled by fairness today.
 - **Mongo auth and TLS** in compose. Mongo is only reachable on the private compose network today.
 - **Retention:** TTL or archiving for finished jobs and idempotency keys, which are kept forever now.
 - **Cascades** run in one transaction, so a huge descendant tree could hit transaction limits. A

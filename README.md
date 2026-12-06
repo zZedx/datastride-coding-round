@@ -61,6 +61,7 @@ OpenAPI docs are at `http://localhost:8000/docs`.
 | `POST/GET /schedules`, `PATCH/DELETE /schedules/{id}` | 5-field UTC cron, a job template, and `enabled` on/off. |
 | `GET /dlq`, `POST /dlq/{id}/replay` | Replaying a job that is not dead gives 409. |
 | `GET /stats`, `GET /health`, `GET /me` | Counts by status; API and database up; which tenant a key is. |
+| `GET /metrics` (bonus) | For the caller's tenant, as JSON (not Prometheus format): `queue_depth` (ready now), delayed, blocked, running, `claims_last_minute`, `retry_count`, `lease_expiries`, `avg_wait_seconds` (start minus run_at, last hour). One read-only aggregation. |
 
 Every error has the same shape: `{"error": {"code", "message", "details"}}`. Bad input gives 422 with
 the failing field in `message`. Mongo unreachable gives 503. A body over 4 MiB gives 413.
@@ -86,7 +87,7 @@ docker compose run --rm --build tests     # or: make test
 ```
 
 They run inside the compose network against the real MongoDB, in a separate database
-(`scheduler_test`). Nothing is mocked for concurrency. There are 243 tests and they take
+(`scheduler_test`). Nothing is mocked for concurrency. There are 246 tests and they take
 about 1.5 minutes. Concurrency tests repeat 20 rounds.
 
 | File | Requirement it proves |
@@ -103,6 +104,7 @@ about 1.5 minutes. Concurrency tests repeat 20 rounds.
 | `test_priority_and_delay.py` | Higher priority first, then oldest; a delayed job never starts early |
 | `test_fairness.py` | 1/1/3 within 5 points over 1,000 claims (1, 3 and 10 claimers, 5 rounds); a late small tenant starts quickly; an idle tenant gets no burst; priority can't jump tenants; idle tenants are not probed; a failed charge doesn't strand the job |
 | `test_dag.py` | Loop and self-loop 422 with the path; unknown or foreign references rejected, all or nothing; **3 parents finishing together → child unblocked exactly once (20 rounds)**; child created while its parent finishes (20 rounds); cascade cancel on a diamond (once); hold + replay; continue; cascade from the reaper and the cancel API |
+| `test_metrics.py` | Bonus `/metrics`: queue depth, delayed, blocked, running, claim rate, retries, lease expiries, average wait; tenant-scoped |
 | `test_cron.py` | 3 concurrent cron passes → one job per tick (20 rounds); 120 missed ticks → one catch-up; 3 real worker loops; disabled/deleted; validation; isolation |
 
 **Tests I'm not fully sure are stable on a slow machine** (they passed every run here):
@@ -167,7 +169,7 @@ docker compose run --rm tests python -m scripts.explain_claim   # explain() on 3
 
 ## Known limitations
 
-- None of the section 11 extras are built.
+- Of the section 11 extras only `/metrics` is built (JSON, per tenant). `lease_expiries` counts only the last 10 errors kept per job.
 - **Free job:** a worker dying between the claim and the fairness charge gives that tenant one free
   job (DSA.md).
 - **Lost claim reply:** if the reply to a claim is lost twice (once to the driver's retry), the job

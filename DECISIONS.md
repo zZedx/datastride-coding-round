@@ -102,6 +102,7 @@ Each item says how it was found: **[review]** Kartik caught it reading the plan 
 | Replay of a non-dead job gives 409 | The brief says so. It also makes a repeated replay safe: the second call changes nothing. |
 | A worker error inside `execute` is a failed attempt | Recorded at once with the reaper's pipeline (pending with backoff, or dead when out of attempts). Refunding it would let a job that breaks every worker loop forever. |
 | Workflow `depends_on` entries are local keys first, then existing job ids | One field. Anything that is neither is rejected with 422. |
+| Bonus `/metrics` from one `$facet` aggregation, per tenant | Read-only and off the claim path. Counts come straight from `jobs`, so there are no counters to keep in sync. The cost is a scan of the tenant's jobs per call, which is fine for a dashboard poll but not for high-frequency scraping. |
 
 ## How work was checked
 

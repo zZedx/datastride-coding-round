@@ -8,7 +8,9 @@ from scheduler.auth import Tenant, get_db, get_tenant
 from scheduler.core import jobs as core
 from scheduler.db import Db
 from scheduler.errors import ApiError
-from scheduler.models import ErrorOut, JobCreate, JobOut, JobPage, JobStatus, StatsOut, WorkflowCreate, WorkflowOut
+from scheduler.core.metrics import tenant_metrics
+from scheduler.models import (ErrorOut, JobCreate, JobOut, JobPage, JobStatus, MetricsOut, StatsOut, WorkflowCreate,
+                              WorkflowOut)
 
 router = APIRouter(responses={401: {"model": ErrorOut}, 404: {"model": ErrorOut}})
 
@@ -94,3 +96,9 @@ async def create_workflow(
 ) -> WorkflowOut:
     workflow_id, docs = await core.create_workflow(db, tenant.id, body)
     return WorkflowOut(workflow_id=str(workflow_id), jobs={k: core.to_job_out(d) for k, d in docs.items()})
+
+
+@router.get("/metrics", response_model=MetricsOut)
+async def metrics(tenant: Tenant = Depends(get_tenant), db: Db = Depends(get_db)) -> MetricsOut:
+    """Queue depth, running, claim rate, retries, lease expiries and wait time for the caller's tenant."""
+    return MetricsOut(**await tenant_metrics(db, tenant.id))
