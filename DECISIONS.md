@@ -19,6 +19,11 @@ Running log, updated each milestone.
 4. **Docker build race (M1).** The first compose file gave every service the same `image:` tag with
    its own `build:`, and parallel builds failed with `image already exists`. Fix: drop the shared tag.
    BuildKit's layer cache still builds once.
+5. **Mongo outage returned 500.** Found while running Kartik's "restart Mongo" check: an API call
+   during the outage raised `ServerSelectionTimeoutError` into the catch-all handler and returned 500.
+   Fix: map `ConnectionFailure` to 503 `unavailable`, with a test that points the app at a dead Mongo.
+   Also noted: the M1 worker stub doesn't touch Mongo after startup, so "workers survived" only proved
+   startup retry. The in-loop retry is tested with the real loop in M3.
 
 ## Key decisions
 

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 
-from scheduler.db import Db
+from scheduler.api.main import create_app
+from scheduler.config import Settings
+from scheduler.db import Db, make_client
 from scheduler.seed import TenantSeed, seed_tenants
 from tests.conftest import auth
 
@@ -57,3 +59,21 @@ async def test_unknown_route_uses_the_same_error_format(api: AsyncClient) -> Non
     r = await api.get("/nope")
     assert r.status_code == 404
     assert set(r.json()["error"]) == {"code", "message", "details"}
+
+
+async def test_database_down_gives_503_not_500(settings: Settings) -> None:
+    """7: the API answers 503 while Mongo is unreachable instead of crashing or returning 500."""
+    down = settings.model_copy(update={"mongo_uri": "mongodb://127.0.0.1:1/?directConnection=true",
+                                       "mongo_server_selection_timeout_ms": 200})
+    client = make_client(down)
+    app = create_app(down)
+    app.state.db = client[down.mongo_db]
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            health = await c.get("/health")
+            me = await c.get("/me", headers=auth("demo-alpha-key-change-me"))
+        assert health.status_code == 503
+        assert me.status_code == 503
+        assert me.json()["error"]["code"] == "unavailable"
+    finally:
+        await client.close()
