@@ -97,19 +97,26 @@ def zombie() -> None:
     print(f"stored: status={final['status']} worker={final['worker_id']} token={final['fence']} result={final['result']}")
 
 
+def _started(tenant: str) -> int:
+    counts = call("GET", "/stats", tenant=tenant)["counts"]
+    return int(counts["running"] + counts["succeeded"])
+
+
 def fair() -> None:
     title("fair sharing, weights alpha=1 beta=1 gamma=3")
+    # /stats counts every job ever, so take a baseline and report only claims made during this run.
+    baseline = {tenant: _started(tenant) for tenant in KEYS}
+    leftover = {t: call("GET", "/stats", tenant=t)["counts"]["pending"] for t in KEYS}
+    if any(leftover.values()):
+        print(f"  note: pending jobs from earlier runs {leftover} will also be claimed and counted")
     for tenant in KEYS:
         call("POST", "/workflows", {"jobs": [{"key": f"j{i}", "type": "sleep", "payload": {"seconds": 0.3}}
                                              for i in range(150)]}, tenant=tenant)
     time.sleep(8)
-    started = {}
-    for tenant in KEYS:
-        counts = call("GET", "/stats", tenant=tenant)["counts"]
-        started[tenant] = counts["running"] + counts["succeeded"]
-    total = sum(started.values())
+    started = {tenant: _started(tenant) - baseline[tenant] for tenant in KEYS}
+    total = sum(started.values()) or 1
     for tenant, n in started.items():
-        print(f"  {tenant:6s} started {n:4d}  ({100 * n / total:.0f}%)")
+        print(f"  {tenant:6s} claimed {n:4d} this run  ({100 * n / total:.0f}%)")
     print("  (ideal 20 / 20 / 60; the remaining jobs keep draining in the background)")
 
 
