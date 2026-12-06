@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 import pytest_asyncio
+from bson import ObjectId
 from httpx import ASGITransport, AsyncClient
 from pymongo import AsyncMongoClient
 
@@ -61,3 +63,22 @@ async def api(db: Db, settings: Settings) -> AsyncIterator[AsyncClient]:
 
 def auth(key: str) -> dict[str, str]:
     return {"X-API-Key": key}
+
+
+ALPHA_KEY = "demo-alpha-key-change-me"
+BETA_KEY = "demo-beta-key-change-me"
+GAMMA_KEY = "demo-gamma-key-change-me"
+
+
+async def create_job(api: AsyncClient, key: str, **body: object) -> dict[str, Any]:
+    body.setdefault("type", "echo")
+    r = await api.post("/jobs", json=body, headers=auth(key))
+    assert r.status_code == 201, r.text
+    job: dict[str, Any] = r.json()
+    return job
+
+
+async def force_fields(db: Db, job_id: str, **fields: object) -> None:
+    """Put a job into a state directly (for API tests that need running/dead/succeeded jobs)."""
+    res = await db["jobs"].update_one({"_id": ObjectId(job_id)}, {"$set": fields})
+    assert res.matched_count == 1

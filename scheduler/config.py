@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     backoff_cap_seconds: float = Field(default=300.0, ge=0)
     backoff_jitter_min: float = Field(default=0.5, ge=0, le=1)
 
-    default_timeout_seconds: int = Field(default=300, gt=0)
+    max_request_bytes: int = Field(default=4 * 1024 * 1024, gt=0)
 
     # Worker loop.
     worker_id: str = Field(default_factory=socket.gethostname)

@@ -36,6 +36,12 @@ Running log, updated each milestone.
 | API keys as SHA-256 | Keys are random high-entropy tokens. A deterministic hash allows an indexed lookup. |
 | Mongo port not published | Only reachable inside the compose network. Tests run in a compose container. |
 | `/health` needs no API key | It is used by the Docker healthcheck. It shows nothing tenant-specific. |
+| Idempotency via a unique index `(tenant_id, idempotency_key)`, insert first | No read-then-insert race. The index picks the single winner, losers return the stored job (200, `Idempotent-Replayed: true`). Same key with a different body gives 409. |
+| Default priority 5 | The brief gives a range of 0-9 but no default. The middle leaves room to go up or down. |
+| Unknown `type` gives 422, extra fields give 422 | Fail at the API instead of in a worker. Catches typos such as `delay`. |
+| Job id is an ObjectId; malformed id gives 404 | Same answer as a missing or foreign id, so ids leak nothing. |
+| Body over 4 MiB gives 413 (checks Content-Length) | Cheap flood guard. The per-payload 64 KB check is in the model. |
+| Replay of a non-dead job gives 409 | The brief says so. It also makes a repeated replay safe: the second call changes nothing. |
 
 ## How work was checked
 

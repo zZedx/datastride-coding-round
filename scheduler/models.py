@@ -2,9 +2,35 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+
+MAX_PAYLOAD_BYTES = 64 * 1024
+
+# Built-in handlers (scheduler/worker/handlers.py must provide exactly these).
+JobType = Literal["echo", "sleep", "fail", "flaky"]
+
+
+class JobStatus(StrEnum):
+    blocked = "blocked"
+    pending = "pending"
+    running = "running"
+    succeeded = "succeeded"
+    dead = "dead"
+    canceled = "canceled"
+
+
+TERMINAL_STATUSES = frozenset({JobStatus.succeeded, JobStatus.dead, JobStatus.canceled})
+
+
+class OnParentFailure(StrEnum):
+    cancel = "cancel"
+    hold = "hold"
+    continue_ = "continue"
 
 
 class ErrorDetail(BaseModel):
@@ -26,3 +52,88 @@ class MeOut(BaseModel):
     tenant_id: str
     name: str
     weight: int
+
+
+def payload_size(payload: Any) -> int:
+    return len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+class JobCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: JobType
+    payload: Any = Field(default_factory=dict, description="Any JSON value, at most 64 KB encoded.")
+    priority: StrictInt = Field(default=5, ge=0, le=9, description="0 lowest, 9 highest.")
+    run_at: datetime | None = Field(default=None, description="UTC time; naive values are read as UTC.")
+    delay_seconds: float | None = Field(default=None, ge=0, le=365 * 24 * 3600)
+    max_attempts: StrictInt = Field(default=3, ge=1, le=10)
+    timeout_seconds: StrictInt = Field(default=300, ge=1, le=24 * 3600)
+
+    @field_validator("payload")
+    @classmethod
+    def _payload_size(cls, v: Any) -> Any:
+        size = payload_size(v)
+        if size > MAX_PAYLOAD_BYTES:
+            raise ValueError(f"payload is {size} bytes; the limit is {MAX_PAYLOAD_BYTES} bytes")
+        return v
+
+    @field_validator("run_at")
+    @classmethod
+    def _utc(cls, v: datetime | None) -> datetime | None:
+        if v is None:
+            return None
+        return v.replace(tzinfo=UTC) if v.tzinfo is None else v.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _one_run_time(self) -> JobCreate:
+        if self.run_at is not None and self.delay_seconds is not None:
+            raise ValueError("set run_at or delay_seconds, not both")
+        return self
+
+
+class JobError(BaseModel):
+    at: datetime
+    attempt: int
+    worker_id: str | None = None
+    fence: int | None = None
+    message: str
+
+
+class JobOut(BaseModel):
+    id: str
+    tenant_id: str
+    type: str
+    payload: Any
+    priority: int
+    status: JobStatus
+    run_at: datetime
+    attempts: int
+    max_attempts: int
+    timeout_seconds: int
+    fence: int
+    worker_id: str | None = None
+    lease_until: datetime | None = None
+    cancel_requested: bool = False
+    result: Any = None
+    error: str | None = None
+    errors: list[JobError] = Field(default_factory=list)
+    parents: list[str] = Field(default_factory=list)
+    children: list[str] | None = Field(default=None, description="Only filled on GET /jobs/{id}.")
+    waiting_on: list[str] = Field(default_factory=list)
+    on_parent_failure: OnParentFailure = OnParentFailure.cancel
+    canceled_by: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class JobPage(BaseModel):
+    items: list[JobOut]
+    next_cursor: str | None = None
+
+
+class StatsOut(BaseModel):
+    tenant_id: str
+    counts: dict[JobStatus, int]
+    total: int
