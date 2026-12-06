@@ -13,7 +13,7 @@ from bson import ObjectId
 from pymongo.errors import ConnectionFailure
 
 from scheduler.config import Settings
-from scheduler.core import leases
+from scheduler.core import finish, leases
 from scheduler.core.leases import LeaseLost
 from scheduler.core.reaper import reap_expired
 from scheduler.db import Db, db_now
@@ -105,7 +105,7 @@ class Worker:
                     task.cancel()
                     beat.cancel()
                     doc = await leases.fenced_write_with_retry(
-                        self.db, job_id, fence, lambda: leases.release(self.db, job_id, fence), lease.deadline)
+                        self.db, job_id, fence, lambda: finish.release(self.db, job_id, fence), lease.deadline)
                     log.info("released lease for %s -> %s", ctx, doc["status"] if doc else "lost")
                     return "released"
         finally:
@@ -119,7 +119,7 @@ class Worker:
             return await self._finish_failure(job_id, fence, lease, ctx, f"{type(exc).__name__}: {exc}", False)
 
         doc = await leases.fenced_write_with_retry(
-            self.db, job_id, fence, lambda: leases.complete_success(self.db, job_id, fence, result), lease.deadline)
+            self.db, job_id, fence, lambda: finish.finish_success(self.db, job_id, fence, result), lease.deadline)
         if doc is not None:
             log.info("succeeded %s", ctx)
             return "succeeded"
@@ -130,7 +130,7 @@ class Worker:
     ) -> str:
         doc = await leases.fenced_write_with_retry(
             self.db, job_id, fence,
-            lambda: leases.record_failure(self.db, job_id, fence, message, self.settings, permanent=permanent),
+            lambda: finish.finish_failure(self.db, job_id, fence, message, self.settings, permanent=permanent),
             lease.deadline,
         )
         if doc is not None:
@@ -142,7 +142,7 @@ class Worker:
         """Our outcome write was rejected. Either a cancel was requested (finish it via the heartbeat,
         which turns it into `canceled`), or we lost the lease (drop the result)."""
         try:
-            status = await leases.heartbeat(self.db, job_id, fence, self.settings)
+            status = await finish.heartbeat(self.db, job_id, fence, self.settings)
             if status == "canceled":
                 log.info("canceled %s (cancel requested); result discarded", ctx)
                 return "canceled"
@@ -157,7 +157,7 @@ class Worker:
             await asyncio.sleep(self.settings.heartbeat_interval)
             sent = time.monotonic()
             try:
-                status = await leases.heartbeat(self.db, job_id, fence, self.settings)
+                status = await finish.heartbeat(self.db, job_id, fence, self.settings)
             except LeaseLost:
                 return "lease_lost"
             except ConnectionFailure as exc:

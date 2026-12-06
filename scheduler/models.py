@@ -68,6 +68,9 @@ class JobCreate(BaseModel):
     delay_seconds: float | None = Field(default=None, ge=0, le=365 * 24 * 3600)
     max_attempts: StrictInt = Field(default=3, ge=1, le=10)
     timeout_seconds: StrictInt = Field(default=300, ge=1, le=24 * 3600)
+    depends_on: list[str] = Field(default_factory=list, max_length=100,
+                                  description="Parent job ids (POST /jobs) or local keys / job ids (workflows).")
+    on_parent_failure: OnParentFailure = OnParentFailure.cancel
 
     @field_validator("payload")
     @classmethod
@@ -89,6 +92,19 @@ class JobCreate(BaseModel):
         if self.run_at is not None and self.delay_seconds is not None:
             raise ValueError("set run_at or delay_seconds, not both")
         return self
+
+
+class WorkflowJobIn(JobCreate):
+    key: str = Field(min_length=1, max_length=64)
+
+
+MAX_WORKFLOW_JOBS = 500
+
+
+class WorkflowCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    jobs: list[WorkflowJobIn] = Field(min_length=1, max_length=MAX_WORKFLOW_JOBS)
 
 
 class JobError(BaseModel):
@@ -131,6 +147,11 @@ class JobOut(BaseModel):
 class JobPage(BaseModel):
     items: list[JobOut]
     next_cursor: str | None = None
+
+
+class WorkflowOut(BaseModel):
+    workflow_id: str
+    jobs: dict[str, JobOut]
 
 
 class StatsOut(BaseModel):

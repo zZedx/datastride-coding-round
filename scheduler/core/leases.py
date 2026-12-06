@@ -17,6 +17,7 @@ from typing import Any, TypeVar
 
 from bson import ObjectId
 from pymongo import ReturnDocument
+from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.errors import ConnectionFailure
 
 from scheduler.config import Settings
@@ -83,7 +84,9 @@ async def claim_next(db: Db, worker_id: str, settings: Settings) -> dict[str, An
 
 # ---------------------------------------------------------------- fenced writes
 
-async def heartbeat(db: Db, job_id: ObjectId, fence: int, settings: Settings) -> str:
+async def heartbeat(
+    db: Db, job_id: ObjectId, fence: int, settings: Settings, session: AsyncClientSession | None = None
+) -> str:
     """Extend the lease. If a cancel was requested, finish the job as canceled instead.
 
     Returns "running" or "canceled". Raises LeaseLost if the worker no longer owns the job.
@@ -105,6 +108,7 @@ async def heartbeat(db: Db, job_id: ObjectId, fence: int, settings: Settings) ->
         ],
         projection={"status": 1},
         return_document=ReturnDocument.AFTER,
+        session=session,
     )
     if doc is None:
         raise LeaseLost(f"heartbeat rejected for job {job_id} fence {fence}")
@@ -112,7 +116,9 @@ async def heartbeat(db: Db, job_id: ObjectId, fence: int, settings: Settings) ->
     return status
 
 
-async def complete_success(db: Db, job_id: ObjectId, fence: int, result: Any) -> dict[str, Any] | None:
+async def complete_success(
+    db: Db, job_id: ObjectId, fence: int, result: Any, session: AsyncClientSession | None = None
+) -> dict[str, Any] | None:
     """Fenced success write. None means rejected (lease lost or cancel requested)."""
     doc: dict[str, Any] | None = await db["jobs"].find_one_and_update(
         fenced(job_id, fence, cancel_requested=False),
@@ -129,6 +135,7 @@ async def complete_success(db: Db, job_id: ObjectId, fence: int, result: Any) ->
             }
         ],
         return_document=ReturnDocument.AFTER,
+        session=session,
     )
     return doc
 
@@ -181,18 +188,22 @@ def failure_pipeline(settings: Settings, message: str, *, permanent: bool, extra
 
 
 async def record_failure(
-    db: Db, job_id: ObjectId, fence: int, message: str, settings: Settings, *, permanent: bool = False
+    db: Db, job_id: ObjectId, fence: int, message: str, settings: Settings, *, permanent: bool = False,
+    session: AsyncClientSession | None = None,
 ) -> dict[str, Any] | None:
     """Fenced failure write. None means rejected (lease lost or cancel requested)."""
     doc: dict[str, Any] | None = await db["jobs"].find_one_and_update(
         fenced(job_id, fence, cancel_requested=False),
         failure_pipeline(settings, message, permanent=permanent, extra_outcome=fence),
         return_document=ReturnDocument.AFTER,
+        session=session,
     )
     return doc
 
 
-async def release(db: Db, job_id: ObjectId, fence: int) -> dict[str, Any] | None:
+async def release(
+    db: Db, job_id: ObjectId, fence: int, session: AsyncClientSession | None = None
+) -> dict[str, Any] | None:
     """Give the lease back on shutdown: pending again right away (canceled if a cancel was requested)."""
     doc: dict[str, Any] | None = await db["jobs"].find_one_and_update(
         fenced(job_id, fence),
@@ -209,6 +220,7 @@ async def release(db: Db, job_id: ObjectId, fence: int) -> dict[str, Any] | None
             }
         ],
         return_document=ReturnDocument.AFTER,
+        session=session,
     )
     return doc
 

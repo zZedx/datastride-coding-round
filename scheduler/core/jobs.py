@@ -13,11 +13,14 @@ from typing import Any
 from bson import ObjectId
 from bson.errors import InvalidDocument, InvalidId
 from pymongo import ReturnDocument
+from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.errors import DuplicateKeyError
 
+from scheduler.core import finish
 from scheduler.db import Db, db_now
 from scheduler.errors import ApiError, not_found
-from scheduler.models import TERMINAL_STATUSES, JobCreate, JobOut, JobStatus
+from scheduler.core.dag import find_cycle, initial_state, topo_order
+from scheduler.models import TERMINAL_STATUSES, JobCreate, JobOut, JobStatus, WorkflowCreate
 
 MAX_CHILDREN_SHOWN = 1000
 
@@ -111,7 +114,7 @@ def build_job_doc(tenant_id: str, body: JobCreate, now: datetime) -> dict[str, A
         "errors": [],
         "parents": [],
         "waiting_on": [],
-        "on_parent_failure": "cancel",
+        "on_parent_failure": body.on_parent_failure.value,
         "canceled_by": None,
         "child_count": 0,
         "request_hash": request_fingerprint(body),
@@ -122,14 +125,67 @@ def build_job_doc(tenant_id: str, body: JobCreate, now: datetime) -> dict[str, A
     }
 
 
+async def _bind_parents(
+    db: Db, tenant_id: str, parent_ids: list[ObjectId], session: AsyncClientSession
+) -> dict[ObjectId, str]:
+    """Read each parent's status AND write to it ($inc child_count) inside the creating transaction.
+
+    The write is what makes "child created while its parent is finishing" safe: the parent's finishing
+    transaction also writes the parent document, so the two conflict and one retries. Either the child
+    sees the parent succeeded (and doesn't wait for it), or the finishing parent sees the child.
+    """
+    statuses: dict[ObjectId, str] = {}
+    for pid in parent_ids:
+        parent = await db["jobs"].find_one_and_update(
+            {"_id": pid, "tenant_id": tenant_id}, {"$inc": {"child_count": 1}},
+            projection={"status": 1}, session=session,
+        )
+        if parent is None:
+            raise ApiError(422, "validation_error", f"depends_on: unknown job {pid}")
+        statuses[pid] = parent["status"]
+    return statuses
+
+
+def _parse_parent_ids(raw: list[str]) -> list[ObjectId]:
+    ids: list[ObjectId] = []
+    for value in dict.fromkeys(raw):
+        oid = parse_job_id(value)
+        if oid is None:
+            raise ApiError(422, "validation_error", f"depends_on: unknown job {value}")
+        ids.append(oid)
+    return ids
+
+
+def _apply_initial_state(doc: dict[str, Any], parents: list[ObjectId], statuses: dict[ObjectId, str],
+                         cascade: set[ObjectId], now: datetime) -> None:
+    status, waiting, canceled_by = initial_state(statuses, doc["on_parent_failure"], cascade)
+    doc["parents"] = parents
+    doc["waiting_on"] = waiting
+    doc["status"] = status
+    if status == "canceled":
+        doc["canceled_by"] = canceled_by
+        doc["finished_at"] = now
+
+
 async def create_job(db: Db, tenant_id: str, body: JobCreate, idempotency_key: str | None) -> CreateResult:
     now = await db_now(db)
     doc = build_job_doc(tenant_id, body, now)
     if idempotency_key is not None:
         doc["idempotency_key"] = idempotency_key
+    parent_ids = _parse_parent_ids(body.depends_on)
     try:
-        await db["jobs"].insert_one(doc)
-        return CreateResult(doc=doc, created=True)
+        if not parent_ids:
+            await db["jobs"].insert_one(doc)
+            return CreateResult(doc=doc, created=True)
+
+        async def cb(session: AsyncClientSession) -> dict[str, Any]:
+            statuses = await _bind_parents(db, tenant_id, parent_ids, session)
+            fresh = dict(doc)
+            _apply_initial_state(fresh, parent_ids, statuses, set(), now)
+            await db["jobs"].insert_one(fresh, session=session)
+            return fresh
+
+        return CreateResult(doc=await finish.in_txn(db, cb), created=True)
     except DuplicateKeyError:
         # Same (tenant, Idempotency-Key) already exists: the unique index decided the race.
         existing = await db["jobs"].find_one({"tenant_id": tenant_id, "idempotency_key": idempotency_key})
@@ -142,6 +198,56 @@ async def create_job(db: Db, tenant_id: str, body: JobCreate, idempotency_key: s
         return CreateResult(doc=existing, created=False)
     except InvalidDocument as exc:
         raise ApiError(422, "validation_error", f"payload cannot be stored: {exc}") from exc
+
+
+async def create_workflow(db: Db, tenant_id: str, body: WorkflowCreate) -> tuple[ObjectId, dict[str, dict[str, Any]]]:
+    """All-or-nothing: validate the graph (keys, loops), then insert every job in one transaction."""
+    keys = [j.key for j in body.jobs]
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    if dupes:
+        raise ApiError(422, "validation_error", f"duplicate workflow keys: {', '.join(dupes)}")
+    by_key = {j.key: j for j in body.jobs}
+    graph: dict[str, list[str]] = {}
+    external: set[ObjectId] = set()
+    for job in body.jobs:
+        graph[job.key] = []
+        for dep in dict.fromkeys(job.depends_on):
+            if dep in by_key:
+                graph[job.key].append(dep)
+                continue
+            oid = parse_job_id(dep)
+            if oid is None:
+                raise ApiError(422, "validation_error", f"job {job.key!r} depends on unknown key {dep!r}")
+            external.add(oid)
+    loop = find_cycle(graph)
+    if loop is not None:
+        raise ApiError(422, "dependency_cycle", "dependency loop: " + " -> ".join(loop), {"cycle": loop})
+
+    order = topo_order(graph)  # parents before children
+    now = await db_now(db)
+    workflow_id = ObjectId()
+    ids = {k: ObjectId() for k in keys}
+
+    async def cb(session: AsyncClientSession) -> dict[str, dict[str, Any]]:
+        statuses = await _bind_parents(db, tenant_id, sorted(external), session)
+        cascade: set[ObjectId] = set()
+        docs: dict[str, dict[str, Any]] = {}
+        for key in order:
+            job = by_key[key]
+            doc = build_job_doc(tenant_id, job, now)
+            doc["_id"] = ids[key]
+            doc["workflow_id"] = workflow_id
+            doc["workflow_key"] = key
+            parents = [ids[d] if d in ids else ObjectId(d) for d in dict.fromkeys(job.depends_on)]
+            _apply_initial_state(doc, parents, {p: statuses[p] for p in parents}, cascade, now)
+            if doc["status"] == "canceled":
+                cascade.add(doc["_id"])
+            statuses[doc["_id"]] = doc["status"]
+            docs[key] = doc
+        await db["jobs"].insert_many([docs[k] for k in order], session=session)
+        return docs
+
+    return workflow_id, await finish.in_txn(db, cb)
 
 
 async def get_job(db: Db, tenant_id: str, raw_id: str) -> tuple[dict[str, Any], list[ObjectId]]:
@@ -193,11 +299,7 @@ async def cancel_job(db: Db, tenant_id: str, raw_id: str) -> tuple[int, dict[str
         raise not_found()
     jobs = db["jobs"]
     for _ in range(5):
-        doc = await jobs.find_one_and_update(
-            {"_id": job_id, "tenant_id": tenant_id, "status": {"$in": ["pending", "blocked"]}},
-            [{"$set": {"status": "canceled", "finished_at": "$$NOW", "updated_at": "$$NOW"}}],
-            return_document=ReturnDocument.AFTER,
-        )
+        doc = await finish.api_cancel_waiting(db, tenant_id, job_id)  # + cascade to children
         if doc is not None:
             return 200, doc
         doc = await jobs.find_one_and_update(

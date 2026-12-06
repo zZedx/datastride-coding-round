@@ -8,7 +8,7 @@ from scheduler.auth import Tenant, get_db, get_tenant
 from scheduler.core import jobs as core
 from scheduler.db import Db
 from scheduler.errors import ApiError
-from scheduler.models import ErrorOut, JobCreate, JobOut, JobPage, JobStatus, StatsOut
+from scheduler.models import ErrorOut, JobCreate, JobOut, JobPage, JobStatus, StatsOut, WorkflowCreate, WorkflowOut
 
 router = APIRouter(responses={401: {"model": ErrorOut}, 404: {"model": ErrorOut}})
 
@@ -86,3 +86,11 @@ async def replay_dead_job(job_id: str, tenant: Tenant = Depends(get_tenant), db:
 async def stats(tenant: Tenant = Depends(get_tenant), db: Db = Depends(get_db)) -> StatsOut:
     counts = await core.job_stats(db, tenant.id)
     return StatsOut(tenant_id=tenant.id, counts=counts, total=sum(counts.values()))
+
+
+@router.post("/workflows", status_code=201, response_model=WorkflowOut, responses={422: {"model": ErrorOut}})
+async def create_workflow(
+    body: WorkflowCreate, tenant: Tenant = Depends(get_tenant), db: Db = Depends(get_db)
+) -> WorkflowOut:
+    workflow_id, docs = await core.create_workflow(db, tenant.id, body)
+    return WorkflowOut(workflow_id=str(workflow_id), jobs={k: core.to_job_out(d) for k, d in docs.items()})
