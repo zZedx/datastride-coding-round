@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Request, Response
 from starlette.middleware.base import RequestResponseEndpoint
 
 from scheduler.api.jobs import router as jobs_router
+from scheduler.api.schedules import router as schedules_router
 from scheduler.auth import Tenant, get_db, get_tenant
 from scheduler.config import Settings, get_settings
 from scheduler.db import Db, ensure_indexes, make_client, ping, wait_for_mongo
@@ -52,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await call_next(request)
 
     app.include_router(jobs_router)
+    app.include_router(schedules_router)
 
     @app.get("/health", response_model=HealthOut, responses={503: {"model": ErrorOut}})
     async def health(db: Db = Depends(get_db)) -> HealthOut:

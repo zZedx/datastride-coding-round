@@ -15,6 +15,7 @@ from pymongo.errors import ConnectionFailure, PyMongoError
 from scheduler.config import Settings
 from scheduler.core import finish, leases
 from scheduler.core.leases import LeaseLost
+from scheduler.core.cron import cron_loop
 from scheduler.core.reaper import reap_expired
 from scheduler.db import Db, db_now
 from scheduler.worker.handlers import HANDLERS, Handler, PermanentError
@@ -38,7 +39,16 @@ class Worker:
 
     # ------------------------------------------------------------ main loop
 
-    async def run(self, stop: asyncio.Event) -> None:
+    async def run(self, stop: asyncio.Event, *, with_cron: bool = True) -> None:
+        cron = asyncio.create_task(cron_loop(self.db, self.settings, stop)) if with_cron else None
+        try:
+            await self._claim_loop(stop)
+        finally:
+            if cron is not None:
+                stop.set()
+                await cron
+
+    async def _claim_loop(self, stop: asyncio.Event) -> None:
         backoff = 0.2
         while not stop.is_set():
             try:

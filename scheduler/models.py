@@ -158,3 +158,54 @@ class StatsOut(BaseModel):
     tenant_id: str
     counts: dict[JobStatus, int]
     total: int
+
+
+class JobTemplate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: JobType
+    payload: Any = Field(default_factory=dict)
+    priority: StrictInt = Field(default=5, ge=0, le=9)
+    max_attempts: StrictInt = Field(default=3, ge=1, le=10)
+    timeout_seconds: StrictInt = Field(default=300, ge=1, le=24 * 3600)
+
+    @field_validator("payload")
+    @classmethod
+    def _payload_size(cls, v: Any) -> Any:
+        if payload_size(v) > MAX_PAYLOAD_BYTES:
+            raise ValueError(f"payload is over {MAX_PAYLOAD_BYTES} bytes")
+        return v
+
+
+class ScheduleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cron: str = Field(description="5-field cron expression, evaluated in UTC.")
+    job_template: JobTemplate
+    enabled: bool = True
+
+    @field_validator("cron")
+    @classmethod
+    def _cron(cls, v: str) -> str:
+        from scheduler.core.cron import valid_cron
+
+        v = " ".join(v.split())
+        if not valid_cron(v):
+            raise ValueError("must be a valid 5-field cron expression (minute hour day month weekday)")
+        return v
+
+
+class SchedulePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+class ScheduleOut(BaseModel):
+    id: str
+    cron: str
+    job_template: dict[str, Any]
+    enabled: bool
+    next_run_at: datetime
+    last_tick_at: datetime | None = None
+    created_at: datetime
