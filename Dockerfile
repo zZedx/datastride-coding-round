@@ -17,6 +17,8 @@ CMD ["uvicorn", "scheduler.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM runtime AS test
 USER root
+# libfaketime: run a worker with a skewed wall clock in the clock-skew test.
+RUN apt-get update && apt-get install -y --no-install-recommends faketime && rm -rf /var/lib/apt/lists/*
 COPY requirements-dev.txt ./
 RUN pip install -r requirements-dev.txt
 COPY tests ./tests

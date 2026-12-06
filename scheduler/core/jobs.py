@@ -7,7 +7,7 @@ import binascii
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from bson import ObjectId
@@ -84,15 +84,14 @@ class CreateResult:
     created: bool
 
 
-async def create_job(db: Db, tenant_id: str, body: JobCreate, idempotency_key: str | None) -> CreateResult:
-    now = await db_now(db)
+def build_job_doc(tenant_id: str, body: JobCreate, now: datetime) -> dict[str, Any]:
     if body.run_at is not None:
         run_at = body.run_at
     elif body.delay_seconds is not None:
         run_at = now + timedelta(seconds=body.delay_seconds)
     else:
         run_at = now
-    doc: dict[str, Any] = {
+    return {
         "_id": ObjectId(),
         "tenant_id": tenant_id,
         "type": body.type,
@@ -121,6 +120,11 @@ async def create_job(db: Db, tenant_id: str, body: JobCreate, idempotency_key: s
         "started_at": None,
         "finished_at": None,
     }
+
+
+async def create_job(db: Db, tenant_id: str, body: JobCreate, idempotency_key: str | None) -> CreateResult:
+    now = await db_now(db)
+    doc = build_job_doc(tenant_id, body, now)
     if idempotency_key is not None:
         doc["idempotency_key"] = idempotency_key
     try:

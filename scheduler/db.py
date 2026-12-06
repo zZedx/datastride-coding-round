@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pymongo import ASCENDING, DESCENDING, AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
@@ -43,9 +43,10 @@ async def wait_for_mongo(client: AsyncMongoClient, max_delay: float = 5.0) -> No
 
 async def db_now(db: Db) -> datetime:
     """The database server's clock. The only "now" used for lease and run-time decisions."""
-    reply = await db.command("hello")
+    # db.command() decodes with default codec options (naive datetimes), not the client's tz_aware.
+    reply = await db.command("hello", codec_options=db.codec_options)
     now: datetime = reply["localTime"]
-    return now
+    return now if now.tzinfo is not None else now.replace(tzinfo=UTC)
 
 
 async def ping(db: Db) -> bool:

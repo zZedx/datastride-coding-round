@@ -24,6 +24,15 @@ Running log, updated each milestone.
    Fix: map `ConnectionFailure` to 503 `unavailable`, with a test that points the app at a dead Mongo.
    Also noted: the M1 worker stub doesn't touch Mongo after startup, so "workers survived" only proved
    startup retry. The in-loop retry is tested with the real loop in M3.
+6. **Server time came back without a timezone (M3).** `db_now()` read `hello.localTime` through
+   `db.command()`, which ignores the client's `tz_aware=True`. So `POST /jobs` returned `run_at` and
+   `created_at` with no timezone, and the M2 test passed only because it compared naive with naive.
+   Found when the clock-skew test compared it with an aware lease time. Fix: pass the database's codec
+   options, and a test now checks every returned timestamp carries a timezone.
+7. **AI-written tests had bugs (M3).** One `wait_until` lambda was garbled and never ran. The retry
+   delay test inserted 30 jobs in one tenant, then expected the claim to pick the one it had just
+   reset, but the claim correctly picks the oldest ready job. Both fixed. The test was wrong, not the
+   claim.
 
 ## Key decisions
 

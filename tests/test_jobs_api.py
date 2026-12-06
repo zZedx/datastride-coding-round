@@ -57,7 +57,8 @@ async def test_new_job_has_all_required_fields_and_defaults(api: AsyncClient) ->
     assert job["fence"] == 0
     assert job["payload"] == {"hello": "world"}
     assert job["result"] is None and job["error"] is None
-    assert job["created_at"] and job["updated_at"] and job["run_at"]
+    for field in ("created_at", "updated_at", "run_at"):
+        assert datetime.fromisoformat(job[field]).tzinfo is not None, f"{field} has no timezone"
 
 
 async def test_delay_seconds_sets_run_at_from_database_time(api: AsyncClient, db: Db) -> None:
