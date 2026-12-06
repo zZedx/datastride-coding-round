@@ -69,6 +69,13 @@ Each item says how it was found: **[review]** Kartik caught it reading the plan 
     The planner was trial-running both indexes that start with `status`. Fix: `hint` the claim
     (`claim_order`) and the reaper (`running_lease`). Both are back to 1 / 1 on 300k jobs.
 
+16. **[review] The worker-error path never reached the DLQ (final review).** The fix in item 12
+    released the lease with `release()`, which always sets `pending` and ignores `max_attempts`, so a
+    job whose `execute` kept throwing would loop forever. The docstring, this file and the threat note
+    all claimed it ended in the DLQ. Fix: record the run with the reaper's `failure_pipeline`
+    (canceled / dead / pending with backoff) in a transaction with the cascade. A test checks a job
+    that always breaks the worker ends `dead` after 3 attempts.
+
 ## Known gaps
 
 - **Free job on a crash between claim and charge.** The claim and the fairness charge are two
@@ -84,7 +91,7 @@ Each item says how it was found: **[review]** Kartik caught it reading the plan 
 | Single-node replica set + transactions, only for multi-doc changes | Workflow all-or-nothing, and finish-parent + unblock-children atomically. The claim stays one `findOneAndUpdate`. |
 | Virtual-time (stride) fair queueing | One number per tenant, one atomic update per claim. Clamping to V stops banked credit. |
 | DB time only (`$$NOW`, `hello.localTime`) | Worker clocks may be off by 60 s. |
-| API keys as SHA-256 | Keys are random high-entropy tokens. A deterministic hash allows an indexed lookup. |
+| API keys as SHA-256 | A deterministic hash allows an indexed lookup, and a fast hash is safe only for long random keys. The seeded demo keys are readable placeholders, not random tokens. Real deployments must set random keys (e.g. `openssl rand -hex 32`) via `SEED_KEY_*`. |
 | Mongo port not published | Only reachable inside the compose network. Tests run in a compose container. |
 | `/health` needs no API key | It is used by the Docker healthcheck. It shows nothing tenant-specific. |
 | Idempotency via a unique index `(tenant_id, idempotency_key)`, insert first | No read-then-insert race. The index picks the single winner, losers return the stored job (200, `Idempotent-Replayed: true`). Same key with a different body gives 409. |
@@ -93,7 +100,7 @@ Each item says how it was found: **[review]** Kartik caught it reading the plan 
 | Job id is an ObjectId; malformed id gives 404 | Same answer as a missing or foreign id, so ids leak nothing. |
 | Body over 4 MiB gives 413 (checks Content-Length) | Cheap flood guard. The per-payload 64 KB check is in the model. |
 | Replay of a non-dead job gives 409 | The brief says so. It also makes a repeated replay safe: the second call changes nothing. |
-| A worker crash inside `execute` still counts the attempt | Refunding it would let a job that crashes every worker loop forever. Counting it means it ends in the DLQ. |
+| A worker error inside `execute` is a failed attempt | Recorded at once with the reaper's pipeline (pending with backoff, or dead when out of attempts). Refunding it would let a job that breaks every worker loop forever. |
 | Workflow `depends_on` entries are local keys first, then existing job ids | One field. Anything that is neither is rejected with 422. |
 
 ## How work was checked

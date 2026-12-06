@@ -61,6 +61,26 @@ async def heartbeat(db: Db, job_id: ObjectId, fence: int, settings: Settings) ->
     return await in_txn(db, cb)
 
 
+async def fail_after_worker_error(
+    db: Db, job_id: ObjectId, fence: int, message: str, settings: Settings
+) -> dict[str, Any] | None:
+    """The worker itself broke while running the job (a bug, an unexpected DB error). Record it as a
+    failed attempt with the same pipeline as the reaper: canceled if a cancel was requested, dead if
+    out of attempts, else pending with backoff. So a job that keeps breaking workers ends in the DLQ.
+    Unlike record_failure it does not require cancel_requested=false (the pipeline handles cancel)."""
+    async def cb(session: AsyncClientSession) -> dict[str, Any] | None:
+        doc: dict[str, Any] | None = await db["jobs"].find_one_and_update(
+            leases.fenced(job_id, fence),
+            leases.failure_pipeline(settings, message, permanent=False, extra_outcome=fence),
+            return_document=ReturnDocument.AFTER,
+            session=session,
+        )
+        await after_terminal(db, doc, session)
+        return doc
+
+    return await in_txn(db, cb)
+
+
 async def release(db: Db, job_id: ObjectId, fence: int) -> dict[str, Any] | None:
     async def cb(session: AsyncClientSession) -> dict[str, Any] | None:
         doc = await leases.release(db, job_id, fence, session=session)
@@ -85,4 +105,5 @@ async def api_cancel_waiting(db: Db, tenant_id: str, job_id: ObjectId) -> dict[s
     return await in_txn(db, cb)
 
 
-__all__ = ["LeaseLost", "api_cancel_waiting", "finish_failure", "finish_success", "heartbeat", "in_txn", "release"]
+__all__ = ["LeaseLost", "api_cancel_waiting", "fail_after_worker_error", "finish_failure", "finish_success",
+           "heartbeat", "in_txn", "release"]

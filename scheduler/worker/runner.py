@@ -70,21 +70,23 @@ class Worker:
             lease = LeaseClock(lease_start + self.settings.lease_seconds)
             try:
                 await self.execute(job, stop, lease)
-            except Exception:  # noqa: BLE001 - a bug or unexpected DB error must not kill the worker
-                log.exception("unexpected error while running job=%s fence=%s; giving the lease back",
+            except Exception as exc:  # noqa: BLE001 - a bug or unexpected DB error must not kill the worker
+                log.exception("unexpected error while running job=%s fence=%s; recording a failed attempt",
                               job["_id"], job["fence"])
-                await self._release_quietly(job, lease)
+                await self._fail_quietly(job, lease, f"worker error: {type(exc).__name__}: {exc}")
 
-    async def _release_quietly(self, job: dict[str, Any], lease: LeaseClock) -> None:
-        """Best effort: put the job back to pending now instead of waiting for the lease to expire.
-        Fenced, so it does nothing if the job already finished or moved on. The attempt stays counted,
-        so a job that keeps crashing workers still ends in the DLQ."""
+    async def _fail_quietly(self, job: dict[str, Any], lease: LeaseClock, message: str) -> None:
+        """Best effort: record the crashed run as a failed attempt now (fenced, same pipeline as the
+        reaper), instead of waiting for the lease to expire. pending with backoff while attempts are
+        left, dead when they run out, so a job that keeps breaking workers ends in the DLQ. Does
+        nothing if the job already finished or moved on."""
         try:
             await leases.fenced_write_with_retry(
-                self.db, job["_id"], job["fence"], lambda: finish.release(self.db, job["_id"], job["fence"]),
+                self.db, job["_id"], job["fence"],
+                lambda: finish.fail_after_worker_error(self.db, job["_id"], job["fence"], message, self.settings),
                 lease.deadline)
         except Exception:  # noqa: BLE001
-            log.exception("could not release job=%s; its lease will expire", job["_id"])
+            log.exception("could not record the failure for job=%s; its lease will expire", job["_id"])
 
     @staticmethod
     async def _pause(stop: asyncio.Event, seconds: float) -> None:

@@ -154,38 +154,16 @@ docker compose run --rm tests python -m scripts.explain_claim   # explain() on 3
 
 ## Failure and threat note
 
-- **Flooding or huge payloads:** payloads over 64 KB get 422; bodies over 4 MiB get 413 (by
-  Content-Length; a chunked body without a length is not capped); workflows are capped at 500 jobs,
-  100 parents per job, and 100 schedules per tenant. A flooding tenant can't starve others because
-  of fair scheduling. **Not done:** per-tenant quotas and rate limits (429), so one tenant can still
-  fill the database.
-- **Guessing ids:** every query includes the caller's tenant id, and a foreign, missing or malformed
-  id all give the same 404. ObjectIds are fairly predictable, but a guessed id is useless without
-  the owner's key.
-- **Huge, deep or looping workflows:** 500 jobs max; the iterative DFS finds any loop (including
-  self-loops) in O(V+E) with no recursion limit; loops across requests are impossible. **Not done:**
-  a limit on chain depth built over time with `POST /jobs`, and a very large cascade runs in one
-  transaction.
-- **Poison job:** every claim is an attempt, including ones whose worker crashed, so it ends in the
-  DLQ after `max_attempts` (≤ 10). `timeout_seconds` stops a hung handler. Fencing stops a stalled
-  one from writing late.
-- **Client retries after a timeout:** `Idempotency-Key` with a unique index returns the same job.
-  Without the header a retry creates a second job, and that is the documented contract.
-- **Slow, frozen or disconnected worker coming back:** the fencing token plus the lease check in
-  every write reject it. The worker sees `LeaseLost`, cancels the handler and drops the result.
-- **Wrong clocks:** lease and run-time decisions use only the database clock; tested at ±60 s. If
-  the *database* clock jumps, leases move with it. It is one consistent source, but a big jump would
-  expire or extend every lease at once.
-- **Stolen API key:** keys are stored hashed. **Not done:** rotation or revocation endpoints,
-  scopes, or TLS in local compose. Rotate by re-seeding with a new `SEED_KEY_*`, and terminate TLS in
-  front of the API.
-- **Cron storm:** 5-field cron runs at most once a minute, with ≤ 100 schedules per tenant, and
-  downtime creates at most one catch-up job per schedule. Cron jobs still go through fair
-  scheduling. **Not done:** per-tenant job quotas.
-- **Broken parts:** Mongo down gives 503 from the API, and workers back off and retry; a worker
-  crash is handled by lease expiry; an API crash after saving is handled by the Idempotency-Key.
-  MongoDB has **no auth** inside the compose network (its port is not published); production needs
-  auth and TLS.
+- **Flood / huge payloads:** 64 KB payload (422), 4 MiB body (413, by Content-Length), 500 jobs per workflow, 100 schedules per tenant; fairness stops starvation. *Not done:* per-tenant quotas and 429 rate limits.
+- **Guessing ids:** every query is scoped to the caller's tenant, and foreign, missing and malformed ids all get the same 404.
+- **Big or deep workflows, hidden loops:** 500-job cap, iterative DFS rejects any loop in O(V+E), cross-request loops are impossible. *Not done:* a depth cap on chains built with `POST /jobs`.
+- **Poison job:** every claim counts an attempt (worker crash, worker error, lease expiry), so it ends `dead` after `max_attempts`; `timeout_seconds` stops hangs.
+- **Retry after timeout:** `Idempotency-Key` + unique index returns the same job. Without the header a retry makes a duplicate (documented).
+- **Slow / frozen / disconnected worker:** the fence + unexpired-lease check in every write rejects it; it drops its result.
+- **Wrong clock:** only DB time is used for leases (tested ±60 s). A jump in the *database* clock would move every lease at once.
+- **Stolen API key:** stored hashed. *Not done:* rotation or revocation API, scopes, TLS in local compose.
+- **Cron storm:** at most once a minute, ≤ 100 schedules per tenant, one catch-up per schedule after downtime, still fair-scheduled. *Not done:* job quotas.
+- **Broken parts:** Mongo down gives 503 and workers retry; a dead worker is handled by lease expiry. Mongo has **no auth** inside compose (its port is not published).
 
 ## Known limitations
 

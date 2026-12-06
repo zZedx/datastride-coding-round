@@ -148,11 +148,11 @@ async def test_timeout_seconds_fails_a_hanging_handler(db: Db, settings: Setting
     assert "timed out after 1s" in doc["errors"][-1]["message"]
 
 
-async def test_worker_loop_survives_an_unexpected_error_in_execute_and_releases_the_job(
+async def test_worker_loop_survives_an_unexpected_error_in_execute_and_retries_the_job(
     db: Db, settings: Settings
 ) -> None:
     """Kartik's review: a non-connection error (bug, OperationFailure) inside execute must not kill the
-    worker; the job goes back to pending at once instead of waiting for its lease to expire."""
+    worker; the run is recorded as a failed attempt at once instead of waiting for the lease."""
     s = fast(settings, lease_seconds=30).model_copy(update={"worker_id": "w-bug"})
     first, second = await insert_jobs(db, "tenant-alpha", 2)
     calls = 0
@@ -174,8 +174,28 @@ async def test_worker_loop_survives_an_unexpected_error_in_execute_and_releases_
         await asyncio.wait_for(task, timeout=10)
     assert calls >= 3  # the loop kept going after the error
     attempts = sorted([(await get_doc(db, i))["attempts"] for i in (first, second)])
-    assert attempts == [1, 2]  # the crashed run counted one attempt; it was released, not left to expire
+    assert attempts == [1, 2]  # the crashed run counted one attempt, then the job was retried
 
 
 async def _count(db: Db, status: str, n: int) -> bool:
     return await db["jobs"].count_documents({"status": status}) == n
+
+
+async def test_job_that_keeps_breaking_the_worker_ends_dead_not_looping_forever(db: Db, settings: Settings) -> None:
+    """Kartik's review: the crash path must respect max_attempts like the reaper does."""
+    s = fast(settings, lease_seconds=30).model_copy(update={"worker_id": "w-poison"})
+    [job_id] = await insert_jobs(db, "tenant-alpha", 1, max_attempts=3)
+
+    class AlwaysBroken(Worker):
+        async def execute(self, job: dict[str, Any], stop: asyncio.Event, lease: Any) -> str:
+            raise RuntimeError("worker bug on this job")
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(AlwaysBroken(db, s).run(stop, with_cron=False))
+    try:
+        doc = await wait_until(lambda: db["jobs"].find_one({"_id": job_id, "status": "dead"}), timeout=10)
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, timeout=10)
+    assert doc["attempts"] == 3
+    assert [e["message"] for e in doc["errors"]] == ["worker error: RuntimeError: worker bug on this job"] * 3
