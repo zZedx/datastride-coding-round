@@ -7,7 +7,9 @@ library.
 
 Docs: [ARCHITECTURE.md](ARCHITECTURE.md) (design, failure cases, AWS, 100x) ·
 [DSA.md](DSA.md) (index vs heap, explain(), topo sort, fair queueing) ·
-[DECISIONS.md](DECISIONS.md) (decisions, what the AI got wrong, how it was checked).
+[DECISIONS.md](DECISIONS.md) (decisions, what the AI got wrong, how it was checked) ·
+[AI transcript](datastride-coding-round-ai-transcript.txt) (the Claude Code session used to build this) ·
+[demo screenshots](docs/demo/).
 
 ## Run it (one command)
 
@@ -126,6 +128,18 @@ docker compose run --rm tests python -m scripts.explain_claim   # explain() on 3
 
 `kill` and `zombie` take about 45 s each with the default 30 s lease. For a faster recording, set
 `LEASE_SECONDS=6` and `HEARTBEAT_SECONDS=2` in `.env`.
+
+Screenshots of each scenario on the running stack (default 30 s lease), with the raw terminal output
+next to each image, are in [`docs/demo/`](docs/demo/):
+
+| Scenario | What it shows | Files |
+|---|---|---|
+| normal | a job runs and succeeds | [png](docs/demo/normal.png) · [txt](docs/demo/normal.txt) |
+| kill | worker SIGKILLed mid-job; the job finishes on another worker with attempts = 2 | [png](docs/demo/kill.png) · [txt](docs/demo/kill.txt) |
+| zombie | a frozen worker's late write is rejected by its fencing token; the new worker's result is kept | [png](docs/demo/zombie.png) · [txt](docs/demo/zombie.txt) |
+| fair | weights 1/1/3 get 21% / 19% / 60% of the claims | [png](docs/demo/fair.png) · [txt](docs/demo/fair.txt) |
+| dlq | retries with backoff end dead; replay runs it again; a second replay gets 409 | [png](docs/demo/dlq.png) · [txt](docs/demo/dlq.txt) |
+| workflow | a loop is rejected with its path; a failed parent cascades (cancel), holds (hold) or continues | [png](docs/demo/workflow.png) · [txt](docs/demo/workflow.txt) |
 
 ## Assumptions (where the brief is silent)
 

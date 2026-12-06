@@ -1,0 +1,7 @@
+$ python3 scripts/demo.py fair
+
+=== fair sharing, weights alpha=1 beta=1 gamma=3
+  alpha  claimed   15 this run  (21%)
+  beta   claimed   14 this run  (19%)
+  gamma  claimed   43 this run  (60%)
+  (ideal 20 / 20 / 60; the remaining jobs keep draining in the background)

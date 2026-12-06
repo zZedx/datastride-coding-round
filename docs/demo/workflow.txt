@@ -1,0 +1,9 @@
+$ python3 scripts/demo.py workflow
+
+=== workflow with a failed parent
+a loop is rejected: 422 dependency loop: a -> b -> a
+  extract   dead     
+  transform canceled  canceled_by=extract
+  load      canceled  canceled_by=transform
+  audit     blocked  
+  notify    succeeded

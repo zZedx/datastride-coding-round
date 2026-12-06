@@ -1,0 +1,5 @@
+$ python3 scripts/demo.py kill
+
+=== worker killed mid-job (SIGKILL)
+running on worker-1 (fence 1); docker compose kill -s SIGKILL worker-1
+succeeded on worker-2 after 39s: attempts=2 fence=2; error from attempt 1: 'lease expired (worker died, froze or lost the database)' (worker-1)

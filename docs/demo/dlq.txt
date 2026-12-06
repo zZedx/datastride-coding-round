@@ -1,0 +1,9 @@
+$ python3 scripts/demo.py dlq
+
+=== retries with backoff -> dead-letter queue -> replay
+  attempt 1 on worker-3 at 2026-12-06T06:09:12.248000Z: RuntimeError: downstream is down
+  attempt 2 on worker-1 at 2026-12-06T06:09:13.572000Z: RuntimeError: downstream is down
+  attempt 3 on worker-2 at 2026-12-06T06:09:17.109000Z: RuntimeError: downstream is down
+in /dlq: True
+replay -> status=pending attempts=0; second replay -> 409
+ran again and died again: fence=6 errors kept=6

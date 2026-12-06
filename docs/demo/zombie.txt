@@ -1,0 +1,8 @@
+$ python3 scripts/demo.py zombie
+
+=== zombie worker rejected by its fencing token
+running on worker-1 with token 1; freezing it (docker compose pause worker-1)
+lease expired; worker-2 took over with token 2
+worker-2 finished it (token 2); waking worker-1 up
+  2026-12-06 06:08:17,253 WARNING worker lease lost for job=6b14fba1558f75228a4ac3bd tenant=tenant-alpha fence=1 attempt=1; result discarded
+stored: status=succeeded worker=worker-2 token=2 result={'slept': 15.0}

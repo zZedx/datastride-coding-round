@@ -1,0 +1,5 @@
+$ python3 scripts/demo.py normal
+
+=== normal job run
+created 6b14fb73558f75228a4ac3bb pending
+succeeded on worker-3 attempts=1 result={'hello': 'world'}
