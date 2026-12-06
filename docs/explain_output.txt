@@ -1,5 +1,5 @@
 collection: 300000 jobs
-== ready tenants: {"distinct": "jobs", "key": "tenant_id", "query": {"status": "pending", "run_at": {"$lte": "2026-12-06 05:36:35.996000+00:00"}}}
+== ready tenants: {"distinct": "jobs", "key": "tenant_id", "query": {"status": "pending", "run_at": {"$lte": "2026-12-06 05:42:00.258000+00:00"}}}
 {
   "stages": "PROJECTION_COVERED <- DISTINCT_SCAN",
   "indexName": "ready_tenants",
@@ -8,7 +8,7 @@ collection: 300000 jobs
   "totalDocsExamined": 0,
   "executionTimeMillis": 0
 }
-== claim: {"findAndModify": "jobs", "query": {"tenant_id": "tenant-gamma", "status": "pending", "run_at": {"$lte": "2026-12-06 05:36:35.996000+00:00"}}, "sort": {"priority": -1, "run_at": 1, "_id": 1}, "update": [{"$set": {"status": "running", "fence": {"$add": ["$fence", 1]}}}], "new": true}
+== claim: {"findAndModify": "jobs", "query": {"tenant_id": "tenant-gamma", "status": "pending", "run_at": {"$lte": "2026-12-06 05:42:00.258000+00:00"}}, "sort": {"priority": -1, "run_at": 1, "_id": 1}, "update": [{"$set": {"status": "running", "fence": {"$add": ["$fence", 1]}}}], "hint": "claim_order", "new": true}
 {
   "stages": "UPDATE <- LIMIT <- FETCH <- IXSCAN",
   "indexName": "claim_order",
@@ -17,21 +17,21 @@ collection: 300000 jobs
   "totalDocsExamined": 1,
   "executionTimeMillis": 0
 }
-== reaper: {"findAndModify": "jobs", "query": {"status": "running", "lease_until": {"$lt": "2026-12-06 05:36:35.996000+00:00"}}, "update": [{"$set": {"status": "pending"}}], "new": true}
+== reaper: {"findAndModify": "jobs", "query": {"status": "running", "lease_until": {"$lt": "2026-12-06 05:42:00.258000+00:00"}}, "update": [{"$set": {"status": "pending"}}], "hint": "running_lease", "new": true}
 {
   "stages": "UPDATE <- FETCH <- IXSCAN",
   "indexName": "running_lease",
   "nReturned": 1,
-  "totalKeysExamined": 101,
-  "totalDocsExamined": 101,
+  "totalKeysExamined": 1,
+  "totalDocsExamined": 1,
   "executionTimeMillis": 0
 }
-== children: {"find": "jobs", "filter": {"parents": "6b14f45c504de87e8cb41d7a", "tenant_id": "tenant-gamma"}, "projection": {"_id": 1}}
+== children: {"find": "jobs", "filter": {"parents": "6b14f5a02591e4a007a73ce7", "tenant_id": "tenant-gamma"}, "projection": {"_id": 1}}
 {
   "stages": "PROJECTION_SIMPLE <- FETCH <- IXSCAN",
   "indexName": "children_by_parent",
-  "nReturned": 97,
+  "nReturned": 88,
   "totalKeysExamined": 300,
   "totalDocsExamined": 300,
-  "executionTimeMillis": 2
+  "executionTimeMillis": 4
 }

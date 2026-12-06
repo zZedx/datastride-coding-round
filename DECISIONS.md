@@ -64,6 +64,11 @@ Each item says how it was found: **[review]** Kartik caught it reading the plan 
     terminal write runs in a transaction with its effect on the children. Tests cover the reaper and
     API cancel paths.
 
+15. **[explain] Reaper plan got worse after adding an index (M7).** After `ready_tenants
+    {status, tenant_id, run_at}` was added, the reaper's explain went from 1 key / 1 doc to 101 / 101.
+    The planner was trial-running both indexes that start with `status`. Fix: `hint` the claim
+    (`claim_order`) and the reaper (`running_lease`). Both are back to 1 / 1 on 300k jobs.
+
 ## Known gaps
 
 - **Free job on a crash between claim and charge.** The claim and the fairness charge are two
@@ -93,5 +98,15 @@ Each item says how it was found: **[review]** Kartik caught it reading the plan 
 
 ## How work was checked
 
-Each milestone: `docker compose run --rm tests` against real Mongo, plus a manual curl check against
-the running stack. Output is pasted at each milestone stop.
+- **Each milestone:** the full suite with `docker compose run --rm tests`, against the real MongoDB
+  (243 tests at the end). Concurrency tests repeat 20 times. Output was pasted at each milestone
+  report.
+- **Against the running stack:** 20 parallel curl requests with one Idempotency-Key (one job);
+  `docker compose kill -s SIGKILL` mid-job (finished elsewhere, attempts = 2); a frozen worker via
+  `docker compose pause` (zombie rejected); the 3 worker containers racing a due cron schedule (one
+  job); Mongo stopped and started (503, then recovery without restarts).
+- **explain()** on 300k jobs for the claim, ready-tenants, reaper and children queries.
+- **Clean clone:** `git clone` into a new folder, `docker compose up --build`, then a demo key, a
+  job, and `succeeded`.
+- **Reviewer:** Kartik reviewed the plan and every milestone. His corrections are the [review]
+  items above.

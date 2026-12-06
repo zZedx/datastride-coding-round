@@ -29,6 +29,7 @@ async def reap_one(db: Db, now: datetime, settings: Settings) -> dict[str, Any] 
             {"status": "running", "lease_until": {"$lt": now}},
             failure_pipeline(settings, LEASE_EXPIRED, permanent=False),
             return_document=ReturnDocument.AFTER,
+            hint="running_lease",  # pin the plan; `ready_tenants` also starts with status
             session=session,
         )
         await after_terminal(db, doc, session)

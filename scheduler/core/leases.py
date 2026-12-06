@@ -70,6 +70,7 @@ async def claim_for_tenant(
             }
         ],
         sort=[("priority", -1), ("run_at", 1), ("_id", 1)],
+        hint="claim_order",  # pin the plan: equality, sort, range in index order
         return_document=ReturnDocument.AFTER,
     )
     return doc

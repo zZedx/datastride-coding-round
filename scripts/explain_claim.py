@@ -75,12 +75,14 @@ async def main() -> None:
         "query": {"tenant_id": "tenant-gamma", "status": "pending", "run_at": {"$lte": now}},
         "sort": {"priority": -1, "run_at": 1, "_id": 1},
         "update": [{"$set": {"status": "running", "fence": {"$add": ["$fence", 1]}}}],
+        "hint": "claim_order",
         "new": True,
     }
     reaper = {
         "findAndModify": "jobs",
         "query": {"status": "running", "lease_until": {"$lt": now}},
         "update": [{"$set": {"status": "pending"}}],
+        "hint": "running_lease",
         "new": True,
     }
     children = {"find": "jobs", "filter": {"parents": parent, "tenant_id": "tenant-gamma"}, "projection": {"_id": 1}}
